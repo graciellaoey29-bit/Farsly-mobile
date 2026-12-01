@@ -40,9 +40,10 @@ export default function LoginScreen() {
     setError(null);
     setIsLoading(true);
     try {
-      await login(email.trim(), password);
+      await login(email.trim().toLowerCase(), password);
       router.replace('/(tabs)');
     } catch (e: any) {
+      console.error('[Mobile Login] Auth failed:', { status: e?.status, message: e?.message });
       setError(e instanceof Error ? e.message : 'Invalid email or password.');
     } finally {
       setIsLoading(false);

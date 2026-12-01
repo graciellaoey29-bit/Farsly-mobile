@@ -13,7 +13,7 @@ import type {
 
 const TOKEN_KEY = 'farsly_jwt_token';
 const DEFAULT_API_URL = 'https://farsly-api.kotaawan.net';
-const REQUEST_TIMEOUT_MS = 12000;
+const REQUEST_TIMEOUT_MS = 15000;
 
 /**
  * Custom error preserving HTTP status code from API responses.
@@ -32,14 +32,49 @@ function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
 
+function isPrivateOrLocalUrl(url: string): boolean {
+  try {
+    const { hostname } = new URL(url);
+    const host = hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === '[::1]'
+    ) {
+      return true;
+    }
+    if (host.startsWith('10.') || host.startsWith('192.168.')) {
+      return true;
+    }
+    const match172 = /^172\.(\d{1,3})\./.exec(host);
+    if (match172) {
+      const secondOctet = Number(match172[1]);
+      if (secondOctet >= 16 && secondOctet <= 31) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /**
- * Resolve backend base URL from EXPO_PUBLIC_API_URL, falling back cleanly
- * to the deployed Coolify production endpoint.
+ * Resolve backend base URL from EXPO_PUBLIC_API_URL, ignoring stale LAN/local
+ * addresses and falling back cleanly to the deployed Coolify endpoint.
  */
 function resolveInitialBaseUrl(): string {
   const envUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
   if (envUrl && (envUrl.startsWith('https://') || envUrl.startsWith('http://'))) {
-    return normalizeBaseUrl(envUrl);
+    const normalized = normalizeBaseUrl(envUrl);
+    if (!isPrivateOrLocalUrl(normalized)) {
+      return normalized;
+    }
+    console.warn(
+      `[Farsly Mobile API] Ignoring local/LAN EXPO_PUBLIC_API_URL (${normalized}); defaulting to ${DEFAULT_API_URL}`,
+    );
   }
   return DEFAULT_API_URL;
 }
@@ -119,6 +154,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
         }
         const message =
           data?.error || data?.message || 'Your session has expired. Please sign in again.';
+        console.error(`[Farsly Mobile API] HTTP 401: ${options.method || 'GET'} ${url} - ${message}`);
         throw new ApiError(message, 401);
       }
 
@@ -126,6 +162,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
         data?.error ||
         data?.message ||
         `Request failed with status ${response.status}`;
+      console.error(`[Farsly Mobile API] HTTP ${response.status}: ${options.method || 'GET'} ${url} - ${message}`);
       throw new ApiError(message, response.status);
     }
 
@@ -135,13 +172,15 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       throw error;
     }
     if (error?.name === 'AbortError') {
+      console.error(`[Farsly Mobile API] Timeout (${REQUEST_TIMEOUT_MS}ms): ${options.method || 'GET'} ${url}`);
       throw new ApiError(
-        'Request timed out while connecting to Farsly. Please check your connection and try again.',
+        `Request timed out connecting to ${currentBaseUrl}. Please check your connection and try again.`,
         408,
       );
     }
+    console.error(`[Farsly Mobile API] Network failure: ${options.method || 'GET'} ${url}`, error);
     throw new ApiError(
-      'Unable to reach the Farsly server. Please check your internet connection and try again.',
+      `Unable to reach Farsly server (${currentBaseUrl}): ${error?.message || 'Network error'}`,
       0,
     );
   } finally {
@@ -158,9 +197,10 @@ export async function apiLogin(email: string, password: string): Promise<{ user:
     method: 'POST',
     body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
   });
-  if (data.token) {
-    await storeToken(data.token);
+  if (!data?.token || !data?.user) {
+    throw new ApiError(`Unexpected authentication response from ${currentBaseUrl}.`, 502);
   }
+  await storeToken(data.token);
   return data;
 }
 
@@ -174,9 +214,10 @@ export async function apiRegister(
     method: 'POST',
     body: JSON.stringify({ name: name.trim(), email: email.trim().toLowerCase(), password, role }),
   });
-  if (data.token) {
-    await storeToken(data.token);
+  if (!data?.token || !data?.user) {
+    throw new ApiError(`Unexpected authentication response from ${currentBaseUrl}.`, 502);
   }
+  await storeToken(data.token);
   return data;
 }
 

@@ -134,6 +134,7 @@ export default function FarrelScreen() {
         },
       ]);
     } catch (err: any) {
+      console.error('[Farrel Chat] Request failed:', { status: err?.status, message: err?.message });
       setMessages((prev) => [
         ...prev,
         {
